@@ -954,7 +954,7 @@ function updateMonth(
 // PLUGIN ENTRY POINT
 // =============================================================================
 
-figma.showUI(__html__, { width: 360, height: 460 });
+figma.showUI(__html__, { width: 360, height: 580 });
 
 // Send saved config to the UI on launch, and clean up legacy storage key
 (async () => {
