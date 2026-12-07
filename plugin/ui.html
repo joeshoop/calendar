@@ -182,8 +182,10 @@ Oct 29 1942 Bob Ross</textarea>
 
     const checkboxIds = ['federalHolidays', 'observances', 'sunriseSunset', 'fullMoons', 'equinoxesSolstices'];
 
-    // Default to current year and Seattle zip
-    yearInput.value = new Date().getFullYear();
+    // Default year: the current year, or next year from October on (calendars
+    // are usually made ahead of the new year). Default zip: Seattle.
+    const now = new Date();
+    yearInput.value = now.getMonth() >= 9 ? now.getFullYear() + 1 : now.getFullYear();
     zipInput.value = '98107';
 
     // Zip code to lat/lng lookup using free API
