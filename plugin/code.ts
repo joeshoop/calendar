@@ -634,6 +634,13 @@ const NODE_DATE_NUMBER = "date-number";
 const NODE_DAY_LETTER = "day-letter";
 const NODE_DESCRIPTION = "day-description";
 const NODE_MOON_DOT = "moon-dot";
+// Year label in each month frame (a direct child of the month frame).
+const NODE_YEAR = "year";
+
+// The month frame's year text layers.
+function findYearNodes(monthFrame: FrameNode): TextNode[] {
+  return monthFrame.findAll(n => n.type === "TEXT" && n.name === NODE_YEAR) as TextNode[];
+}
 
 // The main Day component, used for replacing broken instances.
 let MAIN_DAY_COMPONENT: ComponentNode | null = null;
@@ -646,50 +653,98 @@ async function initMainComponent(sampleDay: InstanceNode): Promise<void> {
   }
 }
 
-// Recursively collect all fonts from a node tree
-function collectAllFonts(node: SceneNode, fontsToLoad: Set<string>) {
+// Fonts are read from the file, never hard-coded: the plugin works with whatever
+// fonts the Day component uses. A font that can't be loaded (not installed, or
+// not available in Figma) must not abort the run; the text layers that use it
+// are skipped and reported at the end instead.
+
+const fontKey = (font: FontName): string => `${font.family}\u0000${font.style}`;
+
+// Fonts that loaded successfully / failed to load, keyed by fontKey.
+const loadedFonts = new Set<string>();
+const unavailableFonts = new Map<string, FontName>();
+// Text layers skipped because one of their fonts is unavailable.
+let skippedTextCount = 0;
+
+// Every font used anywhere in a text node (handles mixed fonts).
+function fontsOf(textNode: TextNode): FontName[] {
+  if (textNode.fontName !== figma.mixed) return [textNode.fontName];
+  return textNode.getStyledTextSegments(["fontName"]).map(seg => seg.fontName);
+}
+
+// Collect fonts from every text node in a node tree.
+function collectFonts(node: BaseNode, fonts: Map<string, FontName>): void {
   if (node.type === "TEXT") {
-    const textNode = node as TextNode;
-    if (textNode.fontName === figma.mixed) {
-      const len = textNode.characters.length;
-      for (let i = 0; i < len; i++) {
-        const font = textNode.getRangeFontName(i, i + 1) as FontName;
-        fontsToLoad.add(JSON.stringify(font));
-      }
-    } else {
-      fontsToLoad.add(JSON.stringify(textNode.fontName as FontName));
-    }
+    for (const font of fontsOf(node)) fonts.set(fontKey(font), font);
   }
   if ("children" in node) {
-    for (const child of (node as FrameNode).children) {
-      collectAllFonts(child, fontsToLoad);
-    }
+    for (const child of node.children) collectFonts(child, fonts);
   }
 }
 
-// Load fonts needed for nodes the plugin writes to (day cells)
+// Load fonts for every text layer the plugin may write to: the main Day
+// component (has ALL children, including hidden ones) plus every Day instance
+// in every month, since any instance can override its font. Each font is loaded
+// independently so one unavailable font doesn't stop the others.
 async function loadRequiredFonts(monthFrames: FrameNode[]): Promise<void> {
-  const fontsToLoad = new Set<string>();
+  const fonts = new Map<string, FontName>();
+  let mainCollected = false;
 
-  // Collect from the main Day component (has ALL children including hidden ones)
-  const firstMonth = monthFrames[0];
-  const frame1 = firstMonth.findOne(n => n.name === "Frame 1") as FrameNode;
-  if (frame1) {
-    const firstRow = frame1.children[0] as FrameNode;
-    if (firstRow && firstRow.children.length > 0) {
-      const sampleDay = firstRow.children[0] as InstanceNode;
-      const mainComp = await sampleDay.getMainComponentAsync();
-      if (mainComp) {
-        collectAllFonts(mainComp, fontsToLoad);
+  for (const monthFrame of monthFrames) {
+    for (const yearNode of findYearNodes(monthFrame)) collectFonts(yearNode, fonts);
+    const frame1 = monthFrame.findOne(n => n.name === "Frame 1") as FrameNode | null;
+    if (!frame1) continue;
+    for (const row of frame1.children) {
+      if (!("children" in row)) continue;
+      for (const day of row.children) {
+        if (day.type !== "INSTANCE") continue;
+        if (!mainCollected) {
+          const main = await day.getMainComponentAsync();
+          if (main) collectFonts(main, fonts);
+          mainCollected = true;
+        }
+        collectFonts(day, fonts);
       }
-      // Also collect from the instance itself (in case of overrides)
-      collectAllFonts(sampleDay, fontsToLoad);
     }
   }
 
-  for (const fontStr of fontsToLoad) {
-    await figma.loadFontAsync(JSON.parse(fontStr) as FontName);
+  await Promise.all(Array.from(fonts.entries()).map(async ([key, font]) => {
+    try {
+      await figma.loadFontAsync(font);
+      loadedFonts.add(key);
+    } catch (err) {
+      unavailableFonts.set(key, font);
+      console.warn(`Font unavailable: ${font.family} ${font.style}`, err);
+    }
+  }));
+}
+
+// True if every font in the node is loaded and none is missing from the file.
+function canEditText(textNode: TextNode): boolean {
+  if (textNode.hasMissingFont) {
+    for (const font of fontsOf(textNode)) {
+      if (!loadedFonts.has(fontKey(font))) unavailableFonts.set(fontKey(font), font);
+    }
+    return false;
   }
+  for (const font of fontsOf(textNode)) {
+    const key = fontKey(font);
+    if (loadedFonts.has(key)) continue;
+    if (!unavailableFonts.has(key)) unavailableFonts.set(key, font);
+    return false;
+  }
+  return true;
+}
+
+// Human-readable summary of unavailable fonts, or null if there were none.
+function fontWarning(): string | null {
+  if (unavailableFonts.size === 0 && skippedTextCount === 0) return null;
+  const names = Array.from(unavailableFonts.values())
+    .map(f => `${f.family} ${f.style}`)
+    .join(", ");
+  return `${skippedTextCount} text layer(s) were skipped because these fonts aren't available: ` +
+    `${names}. Install them, or change the Day component's text layers to a font ` +
+    `available in Figma, then run the plugin again.`;
 }
 
 // =============================================================================
@@ -701,7 +756,12 @@ const OVERFLOW_OPACITY = 0.9;
 const CURRENT_MONTH_OPACITY = 1.0;
 
 // Set text content and apply the month's foreground color
+// Skips (and counts) text layers whose font isn't available.
 function setCharacters(textNode: TextNode, newText: string, fills: Paint[]): void {
+  if (!canEditText(textNode)) {
+    skippedTextCount++;
+    return;
+  }
   textNode.characters = newText;
   textNode.fills = fills;
 }
@@ -780,6 +840,15 @@ function updateMonth(
   year: number,
   eventsMap: Map<string, CalendarEvent[]>,
 ): void {
+  // Update the year label, keeping its own color.
+  for (const yearNode of findYearNodes(monthFrame)) {
+    if (canEditText(yearNode)) {
+      yearNode.characters = String(year);
+    } else {
+      skippedTextCount++;
+    }
+  }
+
   // Get the grid container
   const frame1 = monthFrame.findOne(n => n.name === "Frame 1") as FrameNode | null;
   if (!frame1) {
@@ -942,6 +1011,9 @@ figma.ui.onmessage = async (msg: UpdateMessage) => {
 
     // Step 3: Load fonts
     figma.ui.postMessage({ type: "progress", message: "Loading fonts..." });
+    loadedFonts.clear();
+    unavailableFonts.clear();
+    skippedTextCount = 0;
     await loadRequiredFonts(monthFrames);
 
     // Step 4: Get the main Day component
@@ -1049,12 +1121,21 @@ figma.ui.onmessage = async (msg: UpdateMessage) => {
       updateMonth(monthFrames[i], i, year, eventsMap);
     }
 
-    // Done!
-    figma.ui.postMessage({
-      type: "done",
-      message: `Calendar updated to ${year}!`,
-    });
-    figma.notify(`Calendar updated to ${year}! 🗓`);
+    // Done! Report skipped layers if any font was unavailable.
+    const warning = fontWarning();
+    if (warning) {
+      figma.ui.postMessage({
+        type: "warning",
+        message: `Calendar updated to ${year}, with problems. ${warning}`,
+      });
+      figma.notify(`Calendar updated to ${year}, but some fonts are unavailable`, { error: true });
+    } else {
+      figma.ui.postMessage({
+        type: "done",
+        message: `Calendar updated to ${year}!`,
+      });
+      figma.notify(`Calendar updated to ${year}! 🗓`);
+    }
 
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);

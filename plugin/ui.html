@@ -123,6 +123,7 @@
     }
     #status.error { color: #e03e3e; }
     #status.done { color: #1ea672; font-weight: 600; }
+    #status.warning { color: #b25e00; }
   </style>
 </head>
 <body>
@@ -181,8 +182,10 @@ Oct 29 1942 Bob Ross</textarea>
 
     const checkboxIds = ['federalHolidays', 'observances', 'sunriseSunset', 'fullMoons', 'equinoxesSolstices'];
 
-    // Default to current year and Seattle zip
-    yearInput.value = new Date().getFullYear();
+    // Default year: the current year, or next year from October on (calendars
+    // are usually made ahead of the new year). Default zip: Seattle.
+    const now = new Date();
+    yearInput.value = now.getMonth() >= 9 ? now.getFullYear() + 1 : now.getFullYear();
     zipInput.value = '98107';
 
     // Zip code to lat/lng lookup using free API
@@ -281,6 +284,10 @@ Oct 29 1942 Bob Ross</textarea>
       } else if (msg.type === 'done') {
         status.className = 'done';
         status.textContent = msg.message || 'Done! Calendar updated.';
+        btn.disabled = false;
+      } else if (msg.type === 'warning') {
+        status.className = 'warning';
+        status.textContent = msg.message;
         btn.disabled = false;
       } else if (msg.type === 'error') {
         status.className = 'error';
