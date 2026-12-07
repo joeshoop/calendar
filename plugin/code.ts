@@ -5,42 +5,24 @@
 // CONSTANTS
 // =============================================================================
 
-// US Pacific timezone: UTC offset in hours (standard / DST)
-const TZ_STANDARD_OFFSET = -8; // PST
-const TZ_DST_OFFSET = -7;      // PDT
+// Time zone: UTC offsets for the chosen zone, as a sorted list of transitions
+// (each offset applies from atMs on). The UI computes this with Intl, which
+// handles every zone's own DST rules, and sends it with the update message.
+// Default before the first update: US Pacific standard time.
+interface TzTransition { atMs: number; offsetMinutes: number }
+let TZ_TRANSITIONS: TzTransition[] = [{ atMs: -8.64e15, offsetMinutes: -480 }];
 
-// Check if a UTC date falls within US DST (2nd Sunday Mar to 1st Sunday Nov)
-function isDST(utcMs: number): boolean {
-  const d = new Date(utcMs);
-  const year = d.getUTCFullYear();
-  const month = d.getUTCMonth();
-
-  if (month < 2 || month > 10) return false;  // Jan, Feb, Dec = no DST
-  if (month > 2 && month < 10) return true;    // Apr-Oct = DST
-
-  // March: DST starts 2nd Sunday at 2am local (10am UTC)
-  if (month === 2) {
-    const firstDay = new Date(Date.UTC(year, 2, 1)).getUTCDay();
-    const secondSunday = 8 + ((7 - firstDay) % 7);
-    const dstStartUTC = Date.UTC(year, 2, secondSunday, 10, 0, 0); // 2am PST = 10am UTC
-    return utcMs >= dstStartUTC;
+// UTC offset (minutes) in effect at a UTC instant.
+function tzOffsetMinutes(utcMs: number): number {
+  for (let i = TZ_TRANSITIONS.length - 1; i >= 0; i--) {
+    if (TZ_TRANSITIONS[i].atMs <= utcMs) return TZ_TRANSITIONS[i].offsetMinutes;
   }
-
-  // November: DST ends 1st Sunday at 2am local (9am UTC, since still PDT)
-  if (month === 10) {
-    const firstDay = new Date(Date.UTC(year, 10, 1)).getUTCDay();
-    const firstSunday = 1 + ((7 - firstDay) % 7);
-    const dstEndUTC = Date.UTC(year, 10, firstSunday, 9, 0, 0); // 2am PDT = 9am UTC
-    return utcMs < dstEndUTC;
-  }
-
-  return false;
+  return TZ_TRANSITIONS[0].offsetMinutes;
 }
 
-// Convert a UTC timestamp (ms) to the local date in Pacific Time
+// Convert a UTC timestamp (ms) to the local date in the chosen time zone
 function utcToLocalDate(utcMs: number): { year: number; month: number; day: number } {
-  const offsetHours = isDST(utcMs) ? TZ_DST_OFFSET : TZ_STANDARD_OFFSET;
-  const localMs = utcMs + offsetHours * 3600000;
+  const localMs = utcMs + tzOffsetMinutes(utcMs) * 60000;
   const d = new Date(localMs);
   return {
     year: d.getUTCFullYear(),
@@ -168,7 +150,7 @@ const SUPERMOONS: { [key: number]: number[] } = {
 };
 
 // Compute full moon dates with timezone-aware local dates.
-// Returns local dates in Pacific Time.
+// Returns local dates in the chosen time zone.
 interface FullMoonInfo {
   month: number;
   day: number;
@@ -205,7 +187,7 @@ function computeFullMoonDates(year: number): FullMoonInfo[] {
       const ratio = prevDist / (prevDist + curDist);
       const fullMoonMs = prevMs + ratio * STEP_MS;
 
-      // Convert to local date in Pacific Time
+      // Convert to local date in the chosen time zone
       const localDate = utcToLocalDate(fullMoonMs);
 
       // Only include moons that fall in our target year (in local time)
@@ -233,7 +215,7 @@ function computeFullMoonDates(year: number): FullMoonInfo[] {
 }
 
 // Compute equinoxes and solstices using Meeus polynomial formulas.
-// Returns local dates in Pacific Time.
+// Returns local dates in the chosen time zone.
 function computeEquinoxesAndSolstices(year: number): Array<{ month: number; day: number; name: string }> {
   const Y = (year - 2000) / 1000;
 
@@ -252,7 +234,7 @@ function computeEquinoxesAndSolstices(year: number): Array<{ month: number; day:
     return (jde - 2440587.5) * 86400000;
   }
 
-  // Convert JDE to local Pacific Time date
+  // Convert JDE to a local date in the chosen time zone
   function jdeToLocalDate(jde: number): { month: number; day: number } {
     const utcMs = jdeToUtcMs(jde);
     const local = utcToLocalDate(utcMs);
@@ -321,9 +303,11 @@ function computeSunEvent(
   const eventUTC = type === "sunset" ? solarNoonUTC + haDeg : solarNoonUTC - haDeg;
 
   // Convert to local time
+  // Offset in effect at local noon on this date
   const noonUtcMs = Date.UTC(year, month, day, 12, 0, 0);
-  const offsetHours = isDST(noonUtcMs) ? TZ_DST_OFFSET : TZ_STANDARD_OFFSET;
-  const localTime = eventUTC + offsetHours;
+  const localNoonMs = noonUtcMs - tzOffsetMinutes(noonUtcMs) * 60000;
+  const offsetHours = tzOffsetMinutes(localNoonMs) / 60;
+  const localTime = (((eventUTC + offsetHours) % 24) + 24) % 24;
 
   // Format as "H:MM AM/PM"
   let hours = Math.floor(localTime);
@@ -446,8 +430,7 @@ const OBSERVANCES: HolidayEntry[] = [
   { name: "Easter",            compute: (y) => computeEaster(y) },
   { name: "Lunar New Year",    compute: (y) => LUNAR_NEW_YEAR[y] || { month: -1, day: -1 } },
   { name: "Election Day",      compute: (y) => ({ month: 10, day: nthWeekdayOfMonth(y, 10, 1, 1) + 1 }) },
-  { name: "DST Starts",        compute: (y) => ({ month: 2, day: nthWeekdayOfMonth(y, 2, 0, 2) }) },
-  { name: "DST Ends",          compute: (y) => ({ month: 10, day: nthWeekdayOfMonth(y, 10, 0, 1) }) },
+  // DST Starts / DST Ends come from the chosen time zone (see buildEventsMap).
 ];
 
 // =============================================================================
@@ -545,6 +528,17 @@ function buildEventsMap(year: number, lat: number, lng: number, options: Calenda
   // --- Observances ---
   if (options.observances) {
     addHolidayList(OBSERVANCES, false);
+
+    // DST changes in the chosen time zone (none for zones without DST)
+    for (let i = 1; i < TZ_TRANSITIONS.length; i++) {
+      const prev = TZ_TRANSITIONS[i - 1].offsetMinutes;
+      const t = TZ_TRANSITIONS[i];
+      const local = utcToLocalDate(t.atMs);
+      if (local.year !== year || t.offsetMinutes === prev) continue;
+      addEvent(year, local.month, local.day, {
+        label: t.offsetMinutes > prev ? "DST Starts" : "DST Ends",
+      });
+    }
   }
 
   // --- Equinoxes & Solstices ---
@@ -976,6 +970,7 @@ interface UpdateMessage {
   year?: number;
   lat?: number;
   lng?: number;
+  tzTransitions?: TzTransition[];
   federalHolidays?: boolean;
   observances?: boolean;
   sunriseSunset?: boolean;
@@ -991,6 +986,9 @@ figma.ui.onmessage = async (msg: UpdateMessage) => {
   const lat = msg.lat ?? 47.67;
   const lng = msg.lng ?? -122.38;
   const birthdayText = msg.birthdayText ?? "";
+  if (msg.tzTransitions && msg.tzTransitions.length > 0) {
+    TZ_TRANSITIONS = msg.tzTransitions;
+  }
 
   try {
     // Step 1: Load all pages so we can find nodes

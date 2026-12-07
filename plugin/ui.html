@@ -90,6 +90,24 @@
       line-height: 1.5;
       resize: vertical;
     }
+    select {
+      flex: 1;
+      min-width: 0;
+      padding: 5px 6px;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      font-size: 12px;
+      font-family: inherit;
+      background: #fff;
+    }
+    .hint {
+      font-size: 10px;
+      color: #999;
+      line-height: 1.4;
+      margin: -6px 0 8px;
+    }
+    .hint:empty { display: none; }
+    .checkbox-group .hint { margin: 2px 0 0 22px; }
     .birthday-hint {
       font-size: 10px;
       color: #999;
@@ -132,10 +150,24 @@
     <label>Year</label>
     <input type="number" id="year" min="2000" max="2099" step="1">
   </div>
+  <div class="section-label">Location</div>
   <div class="field">
     <label>Zip Code</label>
     <input type="text" id="zip" maxlength="5" placeholder="98107">
     <span class="location-info" id="location-info"></span>
+  </div>
+  <div class="field">
+    <label>Time zone</label>
+    <select id="timezone"></select>
+  </div>
+  <div class="hint" id="tz-note"></div>
+  <div class="checkbox-group">
+    <div class="checkbox-row">
+      <input type="checkbox" id="sunriseSunset" checked>
+      <label for="sunriseSunset">Sunrise &amp; Sunset</label>
+    </div>
+    <div class="hint">The zip sets sunrise and sunset times. The time zone sets clock times
+      and which day full moons, equinoxes and DST changes fall on.</div>
   </div>
 
   <div class="section-label">Events</div>
@@ -149,16 +181,12 @@
       <label for="observances">Observances</label>
     </div>
     <div class="checkbox-row">
-      <input type="checkbox" id="sunriseSunset" checked>
-      <label for="sunriseSunset">Sunrise & Sunset</label>
-    </div>
-    <div class="checkbox-row">
       <input type="checkbox" id="fullMoons" checked>
       <label for="fullMoons">Full Moons</label>
     </div>
     <div class="checkbox-row">
       <input type="checkbox" id="equinoxesSolstices" checked>
-      <label for="equinoxesSolstices">Equinoxes & Solstices</label>
+      <label for="equinoxesSolstices">Equinoxes &amp; Solstices</label>
     </div>
   </div>
 
@@ -188,14 +216,109 @@ Oct 29 1942 Bob Ross</textarea>
     yearInput.value = now.getMonth() >= 9 ? now.getFullYear() + 1 : now.getFullYear();
     zipInput.value = '98107';
 
+    // --- Time zone ---
+    const tzSelect = document.getElementById('timezone');
+    const tzNote = document.getElementById('tz-note');
+    const computerZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+
+    // Main time zone for each US state / territory (from the zip lookup).
+    const STATE_ZONES = {
+      AL: 'America/Chicago', AK: 'America/Anchorage', AZ: 'America/Phoenix',
+      AR: 'America/Chicago', CA: 'America/Los_Angeles', CO: 'America/Denver',
+      CT: 'America/New_York', DE: 'America/New_York', DC: 'America/New_York',
+      FL: 'America/New_York', GA: 'America/New_York', HI: 'Pacific/Honolulu',
+      ID: 'America/Boise', IL: 'America/Chicago', IN: 'America/Indiana/Indianapolis',
+      IA: 'America/Chicago', KS: 'America/Chicago', KY: 'America/New_York',
+      LA: 'America/Chicago', ME: 'America/New_York', MD: 'America/New_York',
+      MA: 'America/New_York', MI: 'America/Detroit', MN: 'America/Chicago',
+      MS: 'America/Chicago', MO: 'America/Chicago', MT: 'America/Denver',
+      NE: 'America/Chicago', NV: 'America/Los_Angeles', NH: 'America/New_York',
+      NJ: 'America/New_York', NM: 'America/Denver', NY: 'America/New_York',
+      NC: 'America/New_York', ND: 'America/Chicago', OH: 'America/New_York',
+      OK: 'America/Chicago', OR: 'America/Los_Angeles', PA: 'America/New_York',
+      RI: 'America/New_York', SC: 'America/New_York', SD: 'America/Chicago',
+      TN: 'America/Chicago', TX: 'America/Chicago', UT: 'America/Denver',
+      VT: 'America/New_York', VA: 'America/New_York', WA: 'America/Los_Angeles',
+      WV: 'America/New_York', WI: 'America/Chicago', WY: 'America/Denver',
+      PR: 'America/Puerto_Rico', VI: 'America/St_Thomas', GU: 'Pacific/Guam',
+      AS: 'Pacific/Pago_Pago', MP: 'Pacific/Saipan',
+    };
+    // States that span more than one time zone.
+    const SPLIT_STATES = new Set(['AK', 'FL', 'ID', 'IN', 'KS', 'KY', 'MI', 'NE', 'ND', 'OR', 'SD', 'TN', 'TX']);
+
+    function fillTimeZones() {
+      let zones = [];
+      try { zones = Intl.supportedValuesOf('timeZone'); } catch (e) { /* older engine */ }
+      const all = new Set(zones);
+      all.add(computerZone);
+      for (const z of Object.values(STATE_ZONES)) all.add(z);
+      for (const z of Array.from(all).sort()) {
+        const opt = document.createElement('option');
+        opt.value = z;
+        opt.textContent = z.replace(/_/g, ' ');
+        tzSelect.appendChild(opt);
+      }
+      tzSelect.value = computerZone;
+    }
+    fillTimeZones();
+
+    function setZoneFromState(state) {
+      const zone = STATE_ZONES[state];
+      if (!zone) return;
+      tzSelect.value = zone;
+      tzNote.textContent = SPLIT_STATES.has(state)
+        ? `${state} has more than one time zone. Check this is right for your area.`
+        : '';
+    }
+    tzSelect.addEventListener('change', () => { tzNote.textContent = ''; });
+
+    // UTC offset (minutes) of a time zone at a UTC instant.
+    const tzFormatters = {};
+    function offsetMinutesAt(ms, zone) {
+      if (!tzFormatters[zone]) {
+        tzFormatters[zone] = new Intl.DateTimeFormat('en-US', {
+          timeZone: zone, hourCycle: 'h23',
+          year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric',
+        });
+      }
+      const p = {};
+      for (const part of tzFormatters[zone].formatToParts(new Date(ms))) p[part.type] = part.value;
+      const asUtc = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute);
+      return Math.round((asUtc - Math.floor(ms / 60000) * 60000) / 60000);
+    }
+
+    // Offset transitions covering the calendar year plus the neighbouring
+    // months shown in overflow cells. Sent to the plugin, which has no Intl.
+    function tzTransitions(zone, year) {
+      const DAY = 86400000;
+      const start = Date.UTC(year - 1, 10, 1);
+      const end = Date.UTC(year + 1, 2, 1);
+      const list = [{ atMs: -8.64e15, offsetMinutes: offsetMinutesAt(start, zone) }];
+      let prev = list[0].offsetMinutes;
+      for (let t = start; t < end; t += DAY) {
+        const next = offsetMinutesAt(t + DAY, zone);
+        if (next === prev) continue;
+        // Binary search (to the minute) for the moment the offset changes.
+        let lo = t, hi = t + DAY;
+        while (hi - lo > 60000) {
+          const mid = lo + Math.floor((hi - lo) / 120000) * 60000;
+          if (offsetMinutesAt(mid, zone) === prev) lo = mid; else hi = mid;
+        }
+        list.push({ atMs: hi, offsetMinutes: next });
+        prev = next;
+      }
+      return list;
+    }
+
     // Zip code to lat/lng lookup using free API
-    async function lookupZip(zip) {
+    async function lookupZip(zip, setZone = true) {
       try {
         const resp = await fetch(`https://api.zippopotam.us/us/${zip}`);
         if (!resp.ok) return null;
         const data = await resp.json();
         const place = data.places[0];
         locationInfo.textContent = place['place name'] + ', ' + place['state abbreviation'];
+        if (setZone) setZoneFromState(place['state abbreviation']);
         return {
           lat: parseFloat(place.latitude),
           lng: parseFloat(place.longitude),
@@ -237,7 +360,7 @@ Oct 29 1942 Bob Ross</textarea>
 
       if (zip.length === 5) {
         status.textContent = 'Looking up location...';
-        const result = await lookupZip(zip);
+        const result = await lookupZip(zip, false); // keep a hand-picked zone
         if (result) {
           lat = result.lat;
           lng = result.lng;
@@ -254,6 +377,7 @@ Oct 29 1942 Bob Ross</textarea>
         year,
         lat,
         lng,
+        tzTransitions: tzTransitions(tzSelect.value, year),
         federalHolidays: document.getElementById('federalHolidays').checked,
         observances: document.getElementById('observances').checked,
         sunriseSunset: document.getElementById('sunriseSunset').checked,
