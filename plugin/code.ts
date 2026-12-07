@@ -634,6 +634,13 @@ const NODE_DATE_NUMBER = "date-number";
 const NODE_DAY_LETTER = "day-letter";
 const NODE_DESCRIPTION = "day-description";
 const NODE_MOON_DOT = "moon-dot";
+// Year label in each month frame (a direct child of the month frame).
+const NODE_YEAR = "year";
+
+// The month frame's year text layers.
+function findYearNodes(monthFrame: FrameNode): TextNode[] {
+  return monthFrame.findAll(n => n.type === "TEXT" && n.name === NODE_YEAR) as TextNode[];
+}
 
 // The main Day component, used for replacing broken instances.
 let MAIN_DAY_COMPONENT: ComponentNode | null = null;
@@ -684,6 +691,7 @@ async function loadRequiredFonts(monthFrames: FrameNode[]): Promise<void> {
   let mainCollected = false;
 
   for (const monthFrame of monthFrames) {
+    for (const yearNode of findYearNodes(monthFrame)) collectFonts(yearNode, fonts);
     const frame1 = monthFrame.findOne(n => n.name === "Frame 1") as FrameNode | null;
     if (!frame1) continue;
     for (const row of frame1.children) {
@@ -832,6 +840,15 @@ function updateMonth(
   year: number,
   eventsMap: Map<string, CalendarEvent[]>,
 ): void {
+  // Update the year label, keeping its own color.
+  for (const yearNode of findYearNodes(monthFrame)) {
+    if (canEditText(yearNode)) {
+      yearNode.characters = String(year);
+    } else {
+      skippedTextCount++;
+    }
+  }
+
   // Get the grid container
   const frame1 = monthFrame.findOne(n => n.name === "Frame 1") as FrameNode | null;
   if (!frame1) {
